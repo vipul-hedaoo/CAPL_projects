@@ -1,0 +1,611 @@
+/*@!Encoding:1252*/
+/*includes
+{
+  
+}
+
+variables
+{
+  msTimer AdasTimer;
+  msTimer warningBlink;
+
+  int targetState = 0;
+  long blinkTime = 100;
+  int blinkFlag = 0;
+}
+//functions for health check
+void SendWarning(int state, long timeMs)
+{
+  targetState = state;
+  blinkTime = timeMs;
+
+  blinkFlag = 1;
+
+  @ADAS::FCW_status = targetState;
+
+  setTimer(warningBlink, blinkTime);
+}
+on timer warningBlink
+{
+  if(blinkFlag)
+  {
+    if(@ADAS::FCW_status == 0)
+    {
+      @ADAS::FCW_status = targetState;
+    }
+    else
+    {
+      @ADAS::FCW_status = 0;
+    }
+
+    setTimer(warningBlink, blinkTime);
+  }
+}
+void CameraHealthMonitor()
+{
+   if(@ADAS::CameraFault)
+      @ADAS::CameraHealth = 1;
+   else
+      @ADAS::CameraHealth = 0;
+}
+void RadarHealthMonitor()
+{
+  if(@ADAS::RadarFault)
+  {
+    @ADAS::RadarHealth=1;
+  }
+  else
+    @ADAS::RadarHealth=0;
+}
+
+
+
+void FCW_Logic()
+{
+  int obstacleDist;
+
+  obstacleDist = @ADAS::ObstacleDistance;
+
+  if(obstacleDist < 35 &&
+     !@ADAS::RadarFault &&
+     @ADAS::VehicleSpeed > 5)
+  {
+    if(obstacleDist > 25)
+    {
+      @ADAS::FCW_status = 1;
+      sendwarning(@ADAS::FCW_status,1000);
+    }
+    else if(obstacleDist > 15)
+    {
+      @ADAS::FCW_status = 2;
+      setTimer(warningBlink, 750);
+    }
+    else
+    {
+      @ADAS::FCW_status = 3;
+      setTimer(warningBlink, 500);
+    }
+  }
+  else
+  {
+    blinkFlag = 0;
+  @ADAS::FCW_status = 0;
+  cancelTimer(warningBlink);
+  }
+}
+void AEB_Logic()
+{
+   if(@ADAS::ObstacleDistance < 10 &&
+      @ADAS::RelativeSpeed > 15 &&
+      !@ADAS::RadarFault)
+   {
+      @ADAS::AEB_status = 1;
+   }
+   else
+   {
+      @ADAS::AEB_status = 0;
+   }
+}
+void LDW_Logic()
+{
+   if(abs(@ADAS::LaneOffSet) > 0.5 &&
+      !@ADAS::CameraFault)
+   {
+      @ADAS::LDW_Status = 1;
+   }
+   else
+   {
+      @ADAS::LDW_Status = 0;
+   }
+}
+
+void BSD_Logic()
+{
+   if(@ADAS::BlindSpotDistance < 5 &&
+      (@ADAS::LeftIndicator ||
+       @ADAS::RightIndicator))
+   {
+      @ADAS::BSD_status = 1;
+   }
+   else
+   {
+      @ADAS::BSD_status = 0;
+   }
+}
+void ACC_Logic()
+{
+   if(@ADAS::ObstacleDistance < 20)
+   {
+      @ADAS::ACC_status = 1;
+
+      @ADAS::TargetSpeed =
+      @ADAS::VehicleSpeed - 10;
+   }
+   else
+   {
+      @ADAS::ACC_status = 0;
+
+      @ADAS::TargetSpeed =
+      @ADAS::VehicleSpeed;
+   }
+}
+
+
+On start{
+  setTimer(AdasTimer,100);
+}
+
+On timer AdasTimer{
+   RadarHealthMonitor();
+   CameraHealthMonitor();
+
+   FCW_Logic();
+   AEB_Logic();
+   LDW_Logic();
+   BSD_Logic();
+   ACC_Logic();
+
+   setTimer(AdasTimer,100);
+}*/
+  
+/*@!Encoding:1252*/
+/*@!Encoding:1252*/
+
+includes
+{
+}
+
+variables
+{
+  msTimer AdasTimer;
+  msTimer warningBlink;
+
+  int targetState = 0;
+  long blinkTime = 100;
+  int blinkFlag = 0;
+
+  float TTC;
+
+  byte RollingCounter;
+
+  int RadarDTC;
+  int CameraDTC;
+
+  message 0x210 sensor_ADAS_0;
+  message 0x200 ADAS_BCM_Event1;
+
+  enum ADAS_STATE
+  {
+    STATE_INIT = 0,
+    STATE_NORMAL,
+    STATE_FCW,
+    STATE_ACC,
+    STATE_AEB,
+    STATE_SENSOR_FAILURE
+  };
+
+  enum ADAS_STATE CurrentState;
+}
+
+/*****************************************************************/
+/* WARNING BLINK                                                 */
+/*****************************************************************/
+
+void SendWarning(int state,long timeMs)
+{
+  targetState = state;
+  blinkTime = timeMs;
+  blinkFlag = 1;
+
+  @ADAS::FCW_status = targetState;
+
+  setTimer(warningBlink, blinkTime);
+}
+
+on timer warningBlink
+{
+  if(blinkFlag)
+  {
+    if(@ADAS::FCW_status == 0)
+    {
+      @ADAS::FCW_status = targetState;
+    }
+    else
+    {
+      @ADAS::FCW_status = 0;
+    }
+
+    setTimer(warningBlink, blinkTime);
+  }
+}
+
+/*****************************************************************/
+/* INPUT MESSAGE 0x210                                           */
+/*****************************************************************/
+
+on message 0x210
+{
+  @ADAS::ObstacleDistance  = this.byte(0);
+  @ADAS::RelativeSpeed     = this.byte(1);
+  @ADAS::VehicleSpeed      = this.byte(2);
+  @ADAS::BlindSpotDistance = this.byte(3);
+
+  @ADAS::LaneOffSet = ((float)this.byte(4))/10.0;
+
+  @ADAS::LeftIndicator  = (this.byte(5) & 0x01);
+  @ADAS::RightIndicator = (this.byte(5) & 0x02);
+
+  @ADAS::RadarFault  = (this.byte(6) & 0x01);
+  @ADAS::CameraFault = (this.byte(6) & 0x02);
+
+  write("RX 0x210 Dist=%d RelSpeed=%d VehSpeed=%d",
+        @ADAS::ObstacleDistance,
+        @ADAS::RelativeSpeed,
+        @ADAS::VehicleSpeed);
+}
+
+/*****************************************************************/
+/* HEALTH MONITOR                                                */
+/*****************************************************************/
+
+void CameraHealthMonitor()
+{
+  if(@ADAS::CameraFault)
+    @ADAS::CameraHealth = 1;
+  else
+    @ADAS::CameraHealth = 0;
+}
+
+void RadarHealthMonitor()
+{
+  if(@ADAS::RadarFault)
+    @ADAS::RadarHealth = 1;
+  else
+    @ADAS::RadarHealth = 0;
+}
+
+/*****************************************************************/
+/* TTC CALCULATION                                               */
+/*****************************************************************/
+
+void CalculateTTC()
+{
+  if(@ADAS::RelativeSpeed > 0)
+  {
+    TTC =
+      (float)@ADAS::ObstacleDistance /
+      (float)@ADAS::RelativeSpeed;
+  }
+  else
+  {
+    TTC = 999;
+  }
+}
+
+/*****************************************************************/
+/* STATE MACHINE                                                 */
+/*****************************************************************/
+
+void ADAS_StateMachine()
+{
+  switch(CurrentState)
+  {
+    case STATE_INIT:
+
+      CurrentState = STATE_NORMAL;
+      break;
+
+    case STATE_NORMAL:
+
+      if(@ADAS::RadarFault ||
+         @ADAS::CameraFault)
+      {
+        CurrentState = STATE_SENSOR_FAILURE;
+      }
+      else if(TTC < 4)
+      {
+        CurrentState = STATE_FCW;
+      }
+
+      break;
+
+    case STATE_FCW:
+
+      if(@ADAS::RadarFault ||
+         @ADAS::CameraFault)
+      {
+        CurrentState = STATE_SENSOR_FAILURE;
+      }
+      else if(TTC < 2)
+      {
+        CurrentState = STATE_AEB;
+      }
+      else if(TTC > 5)
+      {
+        CurrentState = STATE_NORMAL;
+      }
+
+      break;
+
+    case STATE_AEB:
+
+      if(@ADAS::RadarFault ||
+         @ADAS::CameraFault)
+      {
+        CurrentState = STATE_SENSOR_FAILURE;
+      }
+      else if(TTC > 2)
+      {
+        CurrentState = STATE_FCW;
+      }
+
+      break;
+
+    case STATE_SENSOR_FAILURE:
+
+      if(!@ADAS::RadarFault &&
+         !@ADAS::CameraFault)
+      {
+        CurrentState = STATE_NORMAL;
+      }
+
+      break;
+  }
+}
+
+/*****************************************************************/
+/* FCW LOGIC                                                     */
+/*****************************************************************/
+
+void FCW_Logic()
+{
+  int obstacleDist;
+
+  obstacleDist = @ADAS::ObstacleDistance;
+
+  if(CurrentState == STATE_FCW)
+  {
+    if(obstacleDist > 25)
+    {
+      SendWarning(1,1000);
+    }
+    else if(obstacleDist > 15)
+    {
+      SendWarning(2,750);
+    }
+    else if(obstacleDist > 1)
+    {
+      SendWarning(2,550);
+    }
+    else
+    {
+      SendWarning(3,500);
+    }
+  }
+  else
+  {
+    blinkFlag = 0;
+
+    cancelTimer(warningBlink);
+
+    @ADAS::FCW_status = 0;
+  }
+}
+
+/*****************************************************************/
+/* AEB LOGIC                                                     */
+/*****************************************************************/
+
+void AEB_Logic()
+{
+  if(CurrentState == STATE_AEB)
+  {
+    @ADAS::AEB_status = 1;
+  }
+  else
+  {
+    @ADAS::AEB_status = 0;
+  }
+}
+
+/*****************************************************************/
+/* LDW LOGIC                                                     */
+/*****************************************************************/
+
+void LDW_Logic()
+{
+  if(abs(@ADAS::LaneOffSet) > 0.5 &&
+     !@ADAS::CameraFault)
+  {
+    @ADAS::LDW_Status = 1;
+  }
+  else
+  {
+    @ADAS::LDW_Status = 0;
+  }
+}
+
+/*****************************************************************/
+/* BSD LOGIC                                                     */
+/*****************************************************************/
+
+void BSD_Logic()
+{
+  if(@ADAS::BlindSpotDistance < 5 &&
+     (@ADAS::LeftIndicator ||
+      @ADAS::RightIndicator))
+  {
+    @ADAS::BSD_status = 1;
+  }
+  else
+  {
+    @ADAS::BSD_status = 0;
+  }
+}
+
+/*****************************************************************/
+/* ACC LOGIC                                                     */
+/*****************************************************************/
+
+void ACC_Logic()
+{
+  if(@ADAS::ObstacleDistance < 40 &&
+     !@ADAS::RadarFault)
+  {
+    @ADAS::ACC_status = 1;
+
+    @ADAS::TargetSpeed =
+      @ADAS::VehicleSpeed -
+      ((40 - @ADAS::ObstacleDistance)/2);
+
+    if(@ADAS::TargetSpeed < 20)
+      @ADAS::TargetSpeed = 20;
+  }
+  else
+  {
+    @ADAS::ACC_status = 0;
+
+    @ADAS::TargetSpeed =
+      @ADAS::VehicleSpeed;
+  }
+}
+
+/*****************************************************************/
+/* DTC MANAGER                                                   */
+/*****************************************************************/
+
+void DTC_Manager()
+{
+  RadarDTC = 0;
+  CameraDTC = 0;
+
+  if(@ADAS::RadarFault)
+  {
+    RadarDTC = 0xC101;
+  }
+
+  if(@ADAS::CameraFault)
+  {
+    CameraDTC = 0xC102;
+  }
+}
+
+/*****************************************************************/
+/* ROLLING COUNTER                                               */
+/*****************************************************************/
+
+void UpdateCounter()
+{
+  RollingCounter++;
+
+  if(RollingCounter > 15)
+  {
+    RollingCounter = 0;
+  }
+}
+
+/*****************************************************************/
+/* OUTPUT MESSAGE 0x200                                          */
+/*****************************************************************/
+
+void SendADASOutput()
+{
+  ADAS_BCM_Event1.byte(0) = @ADAS::FCW_status;
+  ADAS_BCM_Event1.byte(1) = @ADAS::AEB_status;
+  ADAS_BCM_Event1.byte(2) = @ADAS::ACC_status;
+  ADAS_BCM_Event1.byte(3) = @ADAS::LDW_Status;
+  ADAS_BCM_Event1.byte(4) = @ADAS::BSD_status;
+  ADAS_BCM_Event1.byte(5) = @ADAS::RadarHealth;
+  ADAS_BCM_Event1.byte(6) = @ADAS::CameraHealth;
+  ADAS_BCM_Event1.byte(7) = RollingCounter;
+
+  output(ADAS_BCM_Event1);
+}
+
+/*****************************************************************/
+/* LOGGER                                                        */
+/*****************************************************************/
+
+void LogADAS()
+{
+  write(
+  "STATE=%d DIST=%d TTC=%f FCW=%d AEB=%d ACC=%d LDW=%d BSD=%d TARGET=%d",
+  CurrentState,
+  @ADAS::ObstacleDistance,
+  TTC,
+  @ADAS::FCW_status,
+  @ADAS::AEB_status,
+  @ADAS::ACC_status,
+  @ADAS::LDW_Status,
+  @ADAS::BSD_status,
+  @ADAS::TargetSpeed);
+}
+
+/*****************************************************************/
+/* STARTUP                                                       */
+/*****************************************************************/
+
+on start
+{
+  CurrentState = STATE_INIT;
+
+  RollingCounter = 0;
+
+  setTimer(AdasTimer,100);
+  ADAS_BCM_Event1.dlc=0x08;
+}
+
+/*****************************************************************/
+/* MAIN CYCLIC TASK                                              */
+/*****************************************************************/
+
+on timer AdasTimer
+{
+  RadarHealthMonitor();
+
+  CameraHealthMonitor();
+
+  CalculateTTC();
+
+  ADAS_StateMachine();
+
+  FCW_Logic();
+
+  AEB_Logic();
+
+  LDW_Logic();
+
+  BSD_Logic();
+
+  ACC_Logic();
+
+  DTC_Manager();
+
+  UpdateCounter();
+
+  SendADASOutput();
+
+  LogADAS();
+
+  setTimer(AdasTimer,100);
+}
